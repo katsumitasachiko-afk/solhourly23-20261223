@@ -381,7 +381,7 @@ def main():
                 orders = bot.process_batch(msg)
             except Exception:
                 orders = []
-            reply = {'seq': msg.get('seq'), 'orders': orders}
+            reply = {'type': 'reply', 'seq': msg.get('seq'), 'orders': orders}
             print(json.dumps(reply, separators=(',', ':')), flush=True)
             
         elif msg_type == 'done':

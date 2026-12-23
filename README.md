@@ -25,14 +25,14 @@ momentum(36) rotation(18) breadth(18) regime-gated(11) trend(10)
 ## Run Command
 
 ```bash
-node main.ts < input.jsonl
+python3 main.py < input.jsonl
 ```
 
-Requires Node.js 22 with native TypeScript support (verified on 22.24.0). Input is bars-replay/v1 JSONL (`hello` → `batch` messages → `done`), with one immediate response per batch.
+Input is bars-replay/v1 JSONL (`hello` → `batch` messages → `done`), with one immediate `type: "reply"` response per batch.
 
 ## Protocol Verification (Synthetic Replay)
 
-The Node.js 22 mock ran `node main.ts` interactively. All seven assets fell 1.2% per bar for bars 1–32, then rose 0.8% per bar for bars 33–80. The mock applied orders to the account one bar later. The coordinator replay matched `main.py`'s totals of 12 buys and 15 sells.
+All seven assets fell 1.2% per bar for bars 1–32, then rose 0.8% per bar for bars 33–80. The mock applies orders to the account one bar later. Replies include the required `type: "reply"` field.
 
 ```text
 run=1 buys=12 sells=15 seq_ok=True rc=0
