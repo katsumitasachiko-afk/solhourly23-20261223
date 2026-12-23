@@ -310,6 +310,7 @@ class TradingBot:
                             orders.append({
                                 'symbol': sym,
                                 'side': 'buy',
+                                'max_slippage_bps': 100,
                                 'notional_quote_units': str(notional),
                                 'client_id': f'{self.batch_number}_{sym}_buy'
                             })
@@ -328,6 +329,7 @@ class TradingBot:
                             orders.append({
                                 'symbol': sym,
                                 'side': 'sell',
+                                'max_slippage_bps': 100,
                                 'qty': str(qty),
                                 'client_id': f'{self.batch_number}_{sym}_sell'
                             })
@@ -347,6 +349,7 @@ class TradingBot:
                     orders.append({
                         'symbol': sym,
                         'side': 'sell',
+                        'max_slippage_bps': 100,
                         'qty': str(qty),
                         'client_id': f'{self.batch_number}_{sym}_brake'
                     })

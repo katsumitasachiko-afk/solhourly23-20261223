@@ -1,5 +1,7 @@
 # RESEARCH.md
 
+Protocol correction: bars-replay/v1 orders require numeric `max_slippage_bps: 100`; all Python order construction paths now include it.
+
 ## 1. Requirements & Gate (verbatim from brief)
 
 **Competition**: u-anhtan7d123-hourly-solana-trading-3554cf3e  

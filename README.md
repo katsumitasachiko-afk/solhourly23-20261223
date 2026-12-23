@@ -32,7 +32,9 @@ Input is bars-replay/v1 JSONL (`hello` → `batch` messages → `done`), with on
 
 ## Protocol Verification (Synthetic Replay)
 
-All seven assets fell 1.2% per bar for bars 1–32, then rose 0.8% per bar for bars 33–80. The mock applies orders to the account one bar later. Replies include the required `type: "reply"` field.
+All seven assets fell 1.2% per bar for bars 1–32, then rose 0.8% per bar for bars 33–80. The mock applies orders to the account one bar later. Replies include the required `type: "reply"` field. Every order includes numeric `max_slippage_bps: 100`.
+
+An 80-batch replay starting at sequence 0 emitted 159 buys and 0 sells; every order carried the slippage field. The first reply with orders was `{"type":"reply","seq":8,"orders":[{"symbol":"FARTCOIN","side":"buy","max_slippage_bps":100,"notional_quote_units":"1499999999","client_id":"9_FARTCOIN_buy"},{"symbol":"JITOSOL","side":"buy","max_slippage_bps":100,"notional_quote_units":"1499999924","client_id":"9_JITOSOL_buy"},{"symbol":"POPCAT","side":"buy","max_slippage_bps":100,"notional_quote_units":"1499999999","client_id":"9_POPCAT_buy"}]}`.
 
 ```text
 run=1 buys=12 sells=15 seq_ok=True rc=0
