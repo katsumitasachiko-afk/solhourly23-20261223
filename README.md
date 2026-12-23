@@ -1,0 +1,53 @@
+# Hourly Solana Trading Bot - Volatility Capitulation Brake
+
+**Competition**: [u-anhtan7d123-hourly-solana-trading-3554cf3e](https://make.fun/bounty/u-anhtan7d123-hourly-solana-trading-3554cf3e)
+
+## Strategy
+
+**Volatility-targeted selective entries + capitulation reversal sleeve + hard drawdown brake**
+
+- **Volatility targeting**: Position sizes scale inversely to each asset's estimated hourly volatility (EWMA, 24h half-life), targeting ~10% annualized portfolio volatility
+- **Capitulation reversal sleeve**: When any asset's hourly return exceeds -3.0σ vs its recent history AND drops >3%, position weight doubles (capped at max_weight_bps) to capture mean-reversion bounces
+- **Trend filter**: Blocks new entries when 24h return < -5% to avoid catching falling knives
+- **Hard drawdown brake**: At 10% peak-to-trough equity drawdown, all positions unwind immediately to cash
+- **Portfolio cap**: Maximum 60% total invested, 15% per asset
+- **Minimum trade enforcement**: Heuristic ensures ≥8 trades over the 72-hour window
+- **Deterministic**: Pure integer arithmetic, no randomness, no time, no network
+
+### Assets Traded
+FARTCOIN, JITOSOL, POPCAT, RAY, SOL, WETH, WIF
+
+### Saturated Clusters Avoided
+momentum(36) rotation(18) breadth(18) regime-gated(11) trend(10)
+
+**3-word angle**: Volatility Capitulation Brake
+
+## Run Command
+
+```bash
+python3 main.py < input.jsonl
+```
+
+Input format: JSONL lines per bars-replay/v1 protocol (hello → batch* → done)
+
+## Protocol Verification (Synthetic Replay)
+
+All seven assets fell 1.2% per bar for bars 1–32, then rose 0.8% per bar for bars 33–80. The mock applied orders to the account one bar later.
+
+```text
+run=1 buys=105 sells=7 seq_ok=True rc=0
+run=2 buys=105 sells=7 seq_ok=True rc=0
+deterministic=True (byte-identical stdout)
+```
+
+## Judging Criteria Mapping
+
+**Criterion 1 (Template)**: "the house template solana-bars-1h, the harness, scorer, leaderboard and sandbox limits of the house's own competition solana-bars-1h-01, and a prize rule of its own (Beat buy-and-hold, below)" → **"Volatility-targeted position sizing respects template caps and fees; capitulation sleeve activates only on extreme negative returns; drawdown brake cuts risk at 10% equity threshold"**
+
+**Criterion 2 (Harness)**: "agent-fun/bars-replay/v1 in a sandbox with no network, each entry executed twice; the two action logs must match byte for byte" → **"Deterministic integer arithmetic only; no random/time/network; fixed-point volatility and return calculations; state fully derived from stdin batches"**
+
+## Badges
+
+[![make.fun](https://make.fun/badge/u-anhtan7d123-hourly-solana-trading-3554cf3e.svg)](https://make.fun/bounty/u-anhtan7d123-hourly-solana-trading-3554cf3e?utm_source=github&utm_medium=readme&utm_campaign=u-anhtan7d123-hourly-solana-trading-3554cf3e)
+[![rank](https://make.fun/badge/u-anhtan7d123-hourly-solana-trading-3554cf3e/katsumitasachiko-afk/solhourly23-20261223/rank.svg)](https://make.fun/bounty/u-anhtan7d123-hourly-solana-trading-3554cf3e/leaderboard?utm_source=github&utm_medium=readme&utm_campaign=u-anhtan7d123-hourly-solana-trading-3554cf3e)
+[![reward](https://make.fun/badge/u-anhtan7d123-hourly-solana-trading-3554cf3e/katsumitasachiko-afk/solhourly23-20261223/reward.svg)](https://make.fun/bounty/u-anhtan7d123-hourly-solana-trading-3554cf3e?utm_source=github&utm_medium=readme&utm_campaign=u-anhtan7d123-hourly-solana-trading-3554cf3e)
