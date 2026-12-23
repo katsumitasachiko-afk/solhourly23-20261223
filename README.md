@@ -9,9 +9,9 @@
 - **Volatility targeting**: Position sizes scale inversely to each asset's estimated hourly volatility (EWMA, 24h half-life), targeting ~10% annualized portfolio volatility
 - **Capitulation reversal sleeve**: When any asset's hourly return exceeds -3.0σ vs its recent history AND drops >3%, position weight doubles (capped at max_weight_bps) to capture mean-reversion bounces
 - **Trend filter**: Blocks new entries when 24h return < -5% to avoid catching falling knives
-- **Hard drawdown brake**: At 10% peak-to-trough equity drawdown, all positions unwind immediately to cash
-- **Portfolio cap**: Maximum 60% total invested, 15% per asset
-- **Minimum trade enforcement**: Heuristic ensures ≥8 trades over the 72-hour window
+- **Hard drawdown brake**: At 10% peak-to-trough equity drawdown, the bot starts unwinding reported holdings, subject to order limits
+- **Portfolio cap**: Maximum 60% total invested and 15% per asset, with targets for at most three assets and at most four orders per bar (fewer if the harness sets lower caps)
+- **Trade timing**: Normal orders wait until warmup ends and the asset has eight price bars. Rebalances require a gap of at least 0.5% of equity or the venue minimum, whichever is higher; full exits only need to meet the venue minimum
 - **Deterministic**: Pure integer arithmetic, no randomness, no time, no network
 
 ### Assets Traded
@@ -35,13 +35,13 @@ Input format: JSONL lines per bars-replay/v1 protocol (hello → batch* → done
 All seven assets fell 1.2% per bar for bars 1–32, then rose 0.8% per bar for bars 33–80. The mock applied orders to the account one bar later.
 
 ```text
-run=1 buys=105 sells=7 seq_ok=True rc=0
-run=2 buys=105 sells=7 seq_ok=True rc=0
+run=1 buys=12 sells=15 seq_ok=True rc=0
+run=2 buys=12 sells=15 seq_ok=True rc=0
 deterministic=True (byte-identical stdout)
-variant buys=12 sells=0 seq_ok=True rc=0
+variant buys=4 sells=12 seq_ok=True rc=0
 ```
 
-The variant used string capital, integer fees, list caps with a two-order limit, integer `close` prices, and no reported positions. All 80 batches still received exactly one reply, and no sells were emitted without reported holdings. A separate check injected a strategy exception and confirmed that the bot replied with the original `seq` and empty orders.
+The coordinator mock first traded on batch 9 and held at most three positions. The variant used list caps of two open positions and two orders per bar, a 20-batch warmup, integer `close` prices, and a position map. It placed no orders in the first 20 batches, first traded on batch 21, and stayed within both caps. Each replay returned exactly 80 replies.
 
 ## Judging Criteria Mapping
 

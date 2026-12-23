@@ -15,7 +15,9 @@ CAPITULATION_Z = -3.0
 DRAWDOWN_BRAKE_PCT = 0.10
 MAX_WEIGHT_BPS = 1500
 MAX_PORTFOLIO_WEIGHT_BPS = 6000
-MIN_TRADES_TARGET = 8
+MAX_OPEN_POSITIONS = 3
+MAX_ORDERS_PER_BAR = 4
+MIN_HISTORY_BARS = 8
 VOL_TARGET_BPS = 1000
 MIN_NOTIONAL = 1_000_000
 TREND_WINDOW = 24
@@ -37,7 +39,8 @@ class TradingBot:
     def __init__(self):
         self.symbols = []
         self.caps = {}
-        self.max_orders_per_bar = 16
+        self.max_orders_per_bar = MAX_ORDERS_PER_BAR
+        self.max_open_positions = MAX_OPEN_POSITIONS
         self.fees_bps = 0
         self.min_notional = MIN_NOTIONAL
         self.capital = 0
@@ -51,10 +54,9 @@ class TradingBot:
         self.cash = 0
         self.equity_peak = 0
         self.drawdown_brake_active = False
-        self.trade_count = 0
         self.batch_number = 0
-        self.buy_count = 0
-        self.sell_count = 0
+        self.entry_batches = {}
+        self.last_reported_holdings = set()
         
     def update_volatility(self, symbol):
         returns = self.returns_history.get(symbol, [])
@@ -130,20 +132,25 @@ class TradingBot:
         cap_rows = [caps] if isinstance(caps, dict) else caps if isinstance(caps, list) else []
         max_weight_bps = MAX_WEIGHT_BPS
         symbol_caps = {}
-        order_limits = []
+        order_limits = [MAX_ORDERS_PER_BAR]
+        position_limits = [MAX_OPEN_POSITIONS]
         for row in cap_rows:
             if not isinstance(row, dict):
                 continue
             limit = read_uint(row.get('max_orders_per_bar'))
             if limit is not None:
                 order_limits.append(limit)
+            limit = read_uint(row.get('max_open_positions'))
+            if limit is not None:
+                position_limits.append(limit)
             weight = read_uint(row.get('max_weight_bps'), MAX_WEIGHT_BPS)
             sym = row.get('symbol')
             if isinstance(sym, str) and sym:
                 symbol_caps[sym] = min(weight, symbol_caps.get(sym, MAX_WEIGHT_BPS))
             elif sym is None:
                 max_weight_bps = min(weight, max_weight_bps)
-        self.max_orders_per_bar = min(order_limits, default=16)
+        self.max_orders_per_bar = min(order_limits)
+        self.max_open_positions = min(position_limits)
 
         fees = msg.get('fees')
         if isinstance(fees, dict):
@@ -189,6 +196,16 @@ class TradingBot:
                 qty = read_uint(pos.get('qty') if isinstance(pos, dict) else pos)
                 if qty is not None:
                     self.position_qty[sym] = qty
+        if isinstance(positions, (dict, list)):
+            self.last_reported_holdings = {sym for sym, qty in self.position_qty.items() if qty}
+            # Keep entry slots reserved until the account can reflect their fills.
+            self.entry_batches = {
+                sym: batch for sym, batch in self.entry_batches.items()
+                if sym not in self.last_reported_holdings
+                and self.batch_number - batch < max(1, self.latency_bars)
+            }
+        occupied = self.last_reported_holdings | self.entry_batches.keys()
+        open_slots = max(0, self.max_open_positions - len(occupied))
         
         current_prices = {}
         bars = msg.get('bars')
@@ -232,12 +249,13 @@ class TradingBot:
             equity = self.equity_peak
         
         orders = []
-        bought = set()
         
         if not self.drawdown_brake_active:
+            if self.batch_number <= self.warmup_bars:
+                return orders
             target_weights = {}
             for sym in self.symbols:
-                if sym not in current_prices:
+                if sym not in current_prices or len(self.price_history[sym]) < MIN_HISTORY_BARS:
                     continue
                 
                 trend_ret = self.compute_24h_return(sym)
@@ -252,17 +270,21 @@ class TradingBot:
                     weight = min(weight * 2, self.caps.get(sym, MAX_WEIGHT_BPS))
                 
                 target_weights[sym] = weight
-            
+
+            ranked = sorted((sym for sym in target_weights if target_weights[sym] > 0),
+                            key=lambda sym: (-target_weights[sym], sym))
+            target_weights = {sym: target_weights[sym] for sym in ranked[:self.max_open_positions]}
             total_target_weight = sum(target_weights.values())
             if total_target_weight > MAX_PORTFOLIO_WEIGHT_BPS:
                 scale = MAX_PORTFOLIO_WEIGHT_BPS / total_target_weight
                 for sym in target_weights:
                     target_weights[sym] = int(target_weights[sym] * scale)
             
-            for sym in self.symbols:
+            rebalance_min = max(self.min_notional, (equity + 199) // 200)
+            for sym in sorted(self.symbols, key=lambda sym: (sym in target_weights, sym)):
                 if len(orders) >= self.max_orders_per_bar:
                     break
-                if sym not in current_prices:
+                if sym not in current_prices or len(self.price_history[sym]) < MIN_HISTORY_BARS:
                     continue
                 
                 price = current_prices[sym]
@@ -271,7 +293,10 @@ class TradingBot:
                 target_notional = (equity * target_weight_bps) // 10000
                 diff_notional = target_notional - current_notional
                 
-                if diff_notional > 0:
+                if diff_notional > 0 and diff_notional >= rebalance_min:
+                    opening = self.position_qty[sym] == 0
+                    if opening and (not open_slots or sym in occupied):
+                        continue
                     fee = (diff_notional * self.fees_bps) // 10000
                     required_cash = diff_notional + fee
                     if self.cash < required_cash:
@@ -281,7 +306,7 @@ class TradingBot:
                     if qty > 0:
                         notional = (qty * price) // PRICE_SCALE
                         fee = (notional * self.fees_bps) // 10000
-                        if notional >= self.min_notional and self.cash >= notional + fee:
+                        if notional >= rebalance_min and self.cash >= notional + fee:
                             orders.append({
                                 'symbol': sym,
                                 'side': 'buy',
@@ -289,14 +314,14 @@ class TradingBot:
                                 'client_id': f'{self.batch_number}_{sym}_buy'
                             })
                             self.cash -= notional + fee
-                            bought.add(sym)
-                            self.trade_count += 1
-                            self.buy_count += 1
+                            if opening:
+                                open_slots -= 1
+                                self.entry_batches[sym] = self.batch_number
                             
                 elif diff_notional < 0:
                     sell_notional = -diff_notional
                     current_qty = self.position_qty.get(sym, 0)
-                    if sell_notional >= self.min_notional:
+                    if sell_notional >= (self.min_notional if target_notional == 0 else rebalance_min):
                         qty = current_qty if target_notional == 0 else min(current_qty, (sell_notional * PRICE_SCALE) // price)
                         notional = (qty * price) // PRICE_SCALE
                         if qty > 0 and notional >= self.min_notional:
@@ -306,8 +331,6 @@ class TradingBot:
                                 'qty': str(qty),
                                 'client_id': f'{self.batch_number}_{sym}_sell'
                             })
-                            self.trade_count += 1
-                            self.sell_count += 1
         
         if self.drawdown_brake_active:
             for sym in self.symbols:
@@ -327,35 +350,6 @@ class TradingBot:
                         'qty': str(qty),
                         'client_id': f'{self.batch_number}_{sym}_brake'
                     })
-                    self.trade_count += 1
-                    self.sell_count += 1
-        
-        if (not self.drawdown_brake_active and len(orders) < self.max_orders_per_bar
-                and self.trade_count < MIN_TRADES_TARGET and self.symbols
-                and len(self.price_history.get(self.symbols[0], [])) > self.warmup_bars + 10):
-            for sym in ['SOL', 'RAY', 'WETH', 'FARTCOIN', 'JITOSOL', 'POPCAT', 'WIF']:
-                if sym in current_prices and sym not in bought and self.position_qty.get(sym, 0) == 0:
-                    price = current_prices[sym]
-                    trend_ret = self.compute_24h_return(sym)
-                    if trend_ret < TREND_THRESHOLD:
-                        continue
-                    max_notional = (equity * min(50, self.caps[sym])) // 10000
-                    if max_notional >= self.min_notional and self.cash >= max_notional + (max_notional * self.fees_bps // 10000):
-                        qty = (max_notional * PRICE_SCALE) // price
-                        if qty > 0:
-                            notional = (qty * price) // PRICE_SCALE
-                            fee = (notional * self.fees_bps) // 10000
-                            if notional >= self.min_notional and self.cash >= notional + fee:
-                                orders.append({
-                                    'symbol': sym,
-                                    'side': 'buy',
-                                    'notional_quote_units': str(notional),
-                                    'client_id': f'{self.batch_number}_{sym}_mintrade'
-                                })
-                                self.cash -= notional + fee
-                                self.trade_count += 1
-                                self.buy_count += 1
-                                break
         
         return orders
 
