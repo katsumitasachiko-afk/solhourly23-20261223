@@ -12,7 +12,7 @@
 - **Hard drawdown brake**: At 10% peak-to-trough equity drawdown, the bot starts unwinding reported holdings, subject to order limits
 - **Portfolio cap**: Maximum 60% total invested and 15% per asset, with targets for at most three assets and at most four orders per bar (fewer if the harness sets lower caps)
 - **Trade timing**: Normal orders wait until warmup ends and the asset has eight price bars. Rebalances require a gap of at least 0.5% of equity or the venue minimum, whichever is higher; full exits only need to meet the venue minimum
-- **Deterministic**: Pure integer arithmetic, no randomness, no time, no network
+- **Deterministic**: Integer account and order arithmetic, with deterministic volatility and trend calculations; no randomness, clock, or network
 
 ### Assets Traded
 FARTCOIN, JITOSOL, POPCAT, RAY, SOL, WETH, WIF
@@ -25,14 +25,14 @@ momentum(36) rotation(18) breadth(18) regime-gated(11) trend(10)
 ## Run Command
 
 ```bash
-python3 main.py < input.jsonl
+node main.ts < input.jsonl
 ```
 
-Input format: JSONL lines per bars-replay/v1 protocol (hello → batch* → done)
+Requires Node.js 22 with native TypeScript support (verified on 22.24.0). Input is bars-replay/v1 JSONL (`hello` → `batch` messages → `done`), with one immediate response per batch.
 
 ## Protocol Verification (Synthetic Replay)
 
-All seven assets fell 1.2% per bar for bars 1–32, then rose 0.8% per bar for bars 33–80. The mock applied orders to the account one bar later.
+The Node.js 22 mock ran `node main.ts` interactively. All seven assets fell 1.2% per bar for bars 1–32, then rose 0.8% per bar for bars 33–80. The mock applied orders to the account one bar later. The coordinator replay matched `main.py`'s totals of 12 buys and 15 sells.
 
 ```text
 run=1 buys=12 sells=15 seq_ok=True rc=0
