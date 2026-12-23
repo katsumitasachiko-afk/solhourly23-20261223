@@ -25,10 +25,17 @@ TREND_THRESHOLD = -0.05
 CRITERION_1 = 'Volatility-targeted position sizing respects template caps and fees; capitulation sleeve activates only on extreme negative returns; drawdown brake cuts risk at 10% equity threshold'
 CRITERION_2 = 'Deterministic integer arithmetic only; no random/time/network; fixed-point volatility and return calculations; state fully derived from stdin batches'
 
+def read_uint(value, default=None):
+    if type(value) not in (int, str):
+        return default
+    try:
+        return max(0, int(value))
+    except ValueError:
+        return default
+
 class TradingBot:
     def __init__(self):
         self.symbols = []
-        self.symbol_info = {}
         self.caps = {}
         self.max_orders_per_bar = 16
         self.fees_bps = 0
@@ -45,14 +52,10 @@ class TradingBot:
         self.equity_peak = 0
         self.drawdown_brake_active = False
         self.trade_count = 0
-        self.seq = 0
-        self.hello_received = False
+        self.batch_number = 0
         self.buy_count = 0
         self.sell_count = 0
         
-    def parse_price(self, c_str):
-        return int(c_str)
-    
     def update_volatility(self, symbol):
         returns = self.returns_history.get(symbol, [])
         if len(returns) < 2:
@@ -78,7 +81,7 @@ class TradingBot:
         hist = self.price_history.get(symbol, [])
         if len(hist) < TREND_WINDOW + 1:
             return 0
-        return math.log(hist[-1] / hist[-TREND_WINDOW-1])
+        return math.log(hist[-1]) - math.log(hist[-TREND_WINDOW-1])
     
     def compute_target_weight(self, symbol, equity):
         vol = self.volatility.get(symbol, 100)
@@ -121,69 +124,115 @@ class TradingBot:
         return total
     
     def process_hello(self, msg):
-        self.warmup_bars = msg.get('warmup_bars', 0)
-        self.latency_bars = msg.get('latency_bars', 0)
-        caps = msg.get('caps', {})
-        max_weight_bps = min(MAX_WEIGHT_BPS, int(caps.get('max_weight_bps', MAX_WEIGHT_BPS)))
-        self.max_orders_per_bar = int(caps.get('max_orders_per_bar', 16))
-        fees = msg.get('fees', {})
-        self.fees_bps = int(fees.get('fee_bps', 0)) + int(fees.get('slippage_bps', 0))
-        self.min_notional = int(fees.get('min_notional_quote_units', MIN_NOTIONAL))
-        self.capital = int(msg.get('capital', {}).get('quote_units', 1_000_000_000))
+        self.warmup_bars = read_uint(msg.get('warmup_bars'), 0)
+        self.latency_bars = read_uint(msg.get('latency_bars'), 0)
+        caps = msg.get('caps')
+        cap_rows = [caps] if isinstance(caps, dict) else caps if isinstance(caps, list) else []
+        max_weight_bps = MAX_WEIGHT_BPS
+        symbol_caps = {}
+        order_limits = []
+        for row in cap_rows:
+            if not isinstance(row, dict):
+                continue
+            limit = read_uint(row.get('max_orders_per_bar'))
+            if limit is not None:
+                order_limits.append(limit)
+            weight = read_uint(row.get('max_weight_bps'), MAX_WEIGHT_BPS)
+            sym = row.get('symbol')
+            if isinstance(sym, str) and sym:
+                symbol_caps[sym] = min(weight, symbol_caps.get(sym, MAX_WEIGHT_BPS))
+            elif sym is None:
+                max_weight_bps = min(weight, max_weight_bps)
+        self.max_orders_per_bar = min(order_limits, default=16)
+
+        fees = msg.get('fees')
+        if isinstance(fees, dict):
+            self.fees_bps = read_uint(fees.get('fee_bps'), read_uint(fees.get('taker_bps'), 0))
+            self.fees_bps += read_uint(fees.get('slippage_bps'), 0)
+            self.min_notional = read_uint(fees.get('min_notional_quote_units'), MIN_NOTIONAL)
+        else:
+            self.fees_bps = read_uint(fees, 0)
+            self.min_notional = MIN_NOTIONAL
+        capital = msg.get('capital')
+        if isinstance(capital, dict):
+            capital = capital.get('quote_units')
+        self.capital = read_uint(capital, 1_000_000_000)
         self.cash = self.capital
         self.equity_peak = self.capital
-        
-        for s in msg.get('symbols', []):
-            sym = s['symbol']
-            self.symbols.append(sym)
-            self.caps[sym] = max_weight_bps
-            self.symbol_info[sym] = {
-                'price_scale': s.get('price_scale', PRICE_SCALE),
-                'qty_scale': s.get('qty_scale', 1),
-                'mint': s.get('mint', '')
-            }
-            self.price_history[sym] = []
-            self.returns_history[sym] = []
-            self.volatility[sym] = 100
-            self.position_qty[sym] = 0
-        
-        self.hello_received = True
+
+        self.caps = {}
+        symbols = msg.get('symbols')
+        if isinstance(symbols, list):
+            for item in symbols:
+                sym = item.get('symbol') if isinstance(item, dict) else item
+                if isinstance(sym, str) and sym:
+                    self.caps[sym] = min(max_weight_bps, symbol_caps.get(sym, MAX_WEIGHT_BPS))
+        self.symbols = list(self.caps)
     
     def process_batch(self, msg):
-        self.seq = msg.get('seq', 0)
-        bars = msg.get('bars', [])
-        account = msg.get('account', {})
-        
-        self.cash = int(account.get('cash_quote_units', self.cash))
+        self.batch_number += 1
+        account = msg.get('account')
+        if not isinstance(account, dict):
+            account = {}
+        account_cash = read_uint(account.get('cash_quote_units'))
+        self.cash = account_cash if account_cash is not None else 0
         self.position_qty = dict.fromkeys(self.symbols, 0)
-        for pos in account.get('positions', []):
-            self.position_qty[pos['symbol']] = int(pos.get('qty', 0))
+        positions = account.get('positions')
+        if isinstance(positions, dict):
+            position_rows = positions.items()
+        elif isinstance(positions, list):
+            position_rows = ((pos.get('symbol'), pos) for pos in positions if isinstance(pos, dict))
+        else:
+            position_rows = ()
+        for sym, pos in position_rows:
+            if isinstance(sym, str) and sym in self.caps:
+                qty = read_uint(pos.get('qty') if isinstance(pos, dict) else pos)
+                if qty is not None:
+                    self.position_qty[sym] = qty
         
         current_prices = {}
-        for bar in bars:
-            sym = bar['symbol']
-            price = self.parse_price(bar['c'])
-            current_prices[sym] = price
-            
-            hist = self.price_history[sym]
+        bars = msg.get('bars')
+        if isinstance(bars, list):
+            for bar in bars:
+                if not isinstance(bar, dict):
+                    continue
+                sym = bar.get('symbol')
+                if not isinstance(sym, str) or sym not in self.caps:
+                    continue
+                for key in ('c', 'close', 'close_quote_units'):
+                    price = read_uint(bar.get(key))
+                    if price:
+                        current_prices[sym] = price
+                        break
+
+        for sym, price in current_prices.items():
+            hist = self.price_history.setdefault(sym, [])
+            returns = self.returns_history.setdefault(sym, [])
             if hist:
-                prev_price = hist[-1]
-                ret = math.log(price / prev_price) if prev_price > 0 else 0
-                self.returns_history[sym].append(ret)
-                if len(self.returns_history[sym]) > VOL_WINDOW * 2:
-                    self.returns_history[sym] = self.returns_history[sym][-VOL_WINDOW*2:]
+                returns.append(math.log(price) - math.log(hist[-1]))
+                if len(returns) > VOL_WINDOW * 2:
+                    del returns[0]
             
             hist.append(price)
             if len(hist) > VOL_WINDOW * 2:
-                self.price_history[sym] = hist[-VOL_WINDOW*2:]
+                del hist[0]
             
             self.update_volatility(sym)
         
-        equity = int(account.get('equity_quote_units', self.cash + self.get_total_invested(current_prices)))
-        
-        self.check_drawdown_brake(equity)
+        equity = read_uint(account.get('equity_quote_units'))
+        if equity is not None:
+            self.check_drawdown_brake(equity)
+        elif account_cash is not None:
+            equity = self.cash + self.get_total_invested(current_prices)
+            if isinstance(positions, (dict, list)) and all(
+                not qty or sym in current_prices for sym, qty in self.position_qty.items()
+            ):
+                self.check_drawdown_brake(equity)
+        else:
+            equity = self.equity_peak
         
         orders = []
+        bought = set()
         
         if not self.drawdown_brake_active:
             target_weights = {}
@@ -237,10 +286,10 @@ class TradingBot:
                                 'symbol': sym,
                                 'side': 'buy',
                                 'notional_quote_units': str(notional),
-                                'client_id': f'{self.seq}_{sym}_buy'
+                                'client_id': f'{self.batch_number}_{sym}_buy'
                             })
                             self.cash -= notional + fee
-                            self.position_qty[sym] = self.position_qty.get(sym, 0) + qty
+                            bought.add(sym)
                             self.trade_count += 1
                             self.buy_count += 1
                             
@@ -251,15 +300,12 @@ class TradingBot:
                         qty = current_qty if target_notional == 0 else min(current_qty, (sell_notional * PRICE_SCALE) // price)
                         notional = (qty * price) // PRICE_SCALE
                         if qty > 0 and notional >= self.min_notional:
-                            fee = (notional * self.fees_bps) // 10000
                             orders.append({
                                 'symbol': sym,
                                 'side': 'sell',
                                 'qty': str(qty),
-                                'client_id': f'{self.seq}_{sym}_sell'
+                                'client_id': f'{self.batch_number}_{sym}_sell'
                             })
-                            self.cash += notional - fee
-                            self.position_qty[sym] = current_qty - qty
                             self.trade_count += 1
                             self.sell_count += 1
         
@@ -275,23 +321,20 @@ class TradingBot:
                     notional = (qty * price) // PRICE_SCALE
                     if notional < self.min_notional:
                         continue
-                    fee = (notional * self.fees_bps) // 10000
                     orders.append({
                         'symbol': sym,
                         'side': 'sell',
                         'qty': str(qty),
-                        'client_id': f'{self.seq}_{sym}_brake'
+                        'client_id': f'{self.batch_number}_{sym}_brake'
                     })
-                    self.cash += notional - fee
-                    self.position_qty[sym] = 0
                     self.trade_count += 1
                     self.sell_count += 1
         
         if (not self.drawdown_brake_active and len(orders) < self.max_orders_per_bar
                 and self.trade_count < MIN_TRADES_TARGET and self.symbols
-                and len(self.price_history[self.symbols[0]]) > self.warmup_bars + 10):
+                and len(self.price_history.get(self.symbols[0], [])) > self.warmup_bars + 10):
             for sym in ['SOL', 'RAY', 'WETH', 'FARTCOIN', 'JITOSOL', 'POPCAT', 'WIF']:
-                if sym in current_prices and self.position_qty.get(sym, 0) == 0:
+                if sym in current_prices and sym not in bought and self.position_qty.get(sym, 0) == 0:
                     price = current_prices[sym]
                     trend_ret = self.compute_24h_return(sym)
                     if trend_ret < TREND_THRESHOLD:
@@ -307,10 +350,9 @@ class TradingBot:
                                     'symbol': sym,
                                     'side': 'buy',
                                     'notional_quote_units': str(notional),
-                                    'client_id': f'{self.seq}_{sym}_mintrade'
+                                    'client_id': f'{self.batch_number}_{sym}_mintrade'
                                 })
                                 self.cash -= notional + fee
-                                self.position_qty[sym] = qty
                                 self.trade_count += 1
                                 self.buy_count += 1
                                 break
@@ -327,22 +369,26 @@ def main():
         
         try:
             msg = json.loads(line)
-        except json.JSONDecodeError:
+        except (ValueError, RecursionError):
+            continue
+        if not isinstance(msg, dict):
             continue
         
         msg_type = msg.get('type', '')
         
         if msg_type == 'hello':
-            bot.process_hello(msg)
+            try:
+                bot.process_hello(msg)
+            except Exception:
+                pass
             
         elif msg_type == 'batch':
-            orders = bot.process_batch(msg)
-            reply = {
-                'seq': bot.seq,
-                'orders': orders
-            }
-            print(json.dumps(reply, separators=(',', ':')))
-            sys.stdout.flush()
+            try:
+                orders = bot.process_batch(msg)
+            except Exception:
+                orders = []
+            reply = {'seq': msg.get('seq'), 'orders': orders}
+            print(json.dumps(reply, separators=(',', ':')), flush=True)
             
         elif msg_type == 'done':
             break

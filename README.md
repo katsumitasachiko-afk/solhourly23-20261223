@@ -38,7 +38,10 @@ All seven assets fell 1.2% per bar for bars 1–32, then rose 0.8% per bar for b
 run=1 buys=105 sells=7 seq_ok=True rc=0
 run=2 buys=105 sells=7 seq_ok=True rc=0
 deterministic=True (byte-identical stdout)
+variant buys=12 sells=0 seq_ok=True rc=0
 ```
+
+The variant used string capital, integer fees, list caps with a two-order limit, integer `close` prices, and no reported positions. All 80 batches still received exactly one reply, and no sells were emitted without reported holdings. A separate check injected a strategy exception and confirmed that the bot replied with the original `seq` and empty orders.
 
 ## Judging Criteria Mapping
 
